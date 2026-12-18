@@ -37,7 +37,7 @@ function estimate(data: AnalyzeRequest): DialEstimate {
   const radii: number[] = [];
   // Hour indices sit close to the dial edge. Restrict the scan to the hand roots
   // and middle of the dial so a bright 12 marker cannot masquerade as a hand.
-  for (let r = radius * 0.12; r <= radius * 0.64; r += step) radii.push(r);
+  for (let r = radius * 0.12; r <= radius * 0.54; r += step) radii.push(r);
   const radialStrength = Array.from({ length: 360 }, () => [] as number[]);
   const scores = new Array<number>(360).fill(0);
 
@@ -99,28 +99,38 @@ function estimate(data: AnalyzeRequest): DialEstimate {
   if (candidates.length < 2) return { hour: 12, minute: 0, second: 0, confidence: 0.12, angles: { hour: 0, minute: 0, second: 0 } };
 
   const seconds = candidates
-    .filter((ray) => ray.reach > 0.4 && ray.width <= 4.5 && ray.continuity > 0.28)
+    .filter((ray) => ray.reach > 0.35 && ray.width <= 4.5 && ray.continuity > 0.28)
     .sort((a, b) => (b.reach * b.continuity) / Math.max(1, b.width) - (a.reach * a.continuity) / Math.max(1, a.width))[0];
   const minute = candidates
-    .filter((ray) => ray !== seconds && ray.reach > 0.42 && ray.width >= 2 && ray.width <= 10 && ray.continuity > 0.28)
-    .sort((a, b) => b.score * b.continuity - a.score * a.continuity)[0];
-  const hour = candidates
-    .filter((ray) => ray !== seconds && ray !== minute && ray.reach > 0.22 && ray.continuity > 0.25)
-    .sort((a, b) => Math.abs(a.reach - 0.39) - Math.abs(b.reach - 0.39))[0];
+    .filter((ray) => ray !== seconds && ray.reach > 0.42 && ray.width >= 2 && ray.width <= 20 && ray.continuity > 0.28)
+    .sort((a, b) => b.reach * b.continuity - a.reach * a.continuity)[0];
+
+  const secondAngle = seconds?.angle ?? candidates[2]?.angle ?? candidates[1].angle;
+  const minuteAngle = minute?.angle ?? candidates.find((ray) => ray !== seconds)?.angle ?? candidates[1].angle;
+  const minuteFloat = (minuteAngle / 6) % 60;
+  const secondFloat = (secondAngle / 6) % 60;
+  const minuteValue = (minuteFloat - secondFloat / 60 + 60) % 60;
+  const expectedMinuteOffset = minuteValue * 0.5;
+  const hourResidual = (angle: number) => {
+    const nearestHour = Math.round((angle - expectedMinuteOffset) / 30) * 30 + expectedMinuteOffset;
+    return angularDistance(angle, ((nearestHour % 360) + 360) % 360);
+  };
+  const hourCandidates = candidates
+    .filter((ray) => ray !== seconds && ray !== minute && ray.reach > 0.2 && ray.continuity > 0.2)
+    .sort((a, b) => hourResidual(a.angle) - hourResidual(b.angle) || b.score * b.continuity - a.score * a.continuity);
+  const hour = hourCandidates[0];
 
   const usable = [hour, minute, seconds].filter((ray): ray is Ray => Boolean(ray));
   const averageContinuity = usable.length ? usable.reduce((sum, ray) => sum + ray.continuity, 0) / usable.length : 0;
-  const confidence = Math.max(0.08, Math.min(0.78, usable.length * 0.15 + averageContinuity * 0.3));
+  const confidence = Math.max(0.08, Math.min(0.78, usable.length * 0.15 + averageContinuity * 0.3 + (hour ? Math.max(0, 1 - hourResidual(hour.angle) / 15) * 0.05 : 0)));
   const hourAngle = hour?.angle ?? candidates[0].angle;
-  const minuteAngle = minute?.angle ?? candidates[1].angle;
-  const secondAngle = seconds?.angle ?? candidates[2]?.angle ?? candidates[1].angle;
-  const minuteFloat = (minuteAngle / 6) % 60;
-  const secondFloat = (secondAngle / 6) % 60;
   const hourFloat = ((hourAngle / 30) % 12 + 12) % 12;
-  const minuteValue = (minuteFloat - secondFloat / 60 + 60) % 60;
   const hourValue = (hourFloat - minuteValue / 60 + 12) % 12;
+  let hourNumber = Math.floor(hourValue);
+  if (minuteValue <= 3) hourNumber = Math.round(hourFloat) % 12;
+  else if (minuteValue >= 57) hourNumber = (Math.round(hourFloat) + 11) % 12;
   return {
-    hour: Math.floor(hourValue) || 12,
+    hour: hourNumber || 12,
     minute: Math.round(minuteValue) % 60,
     second: Math.round(secondFloat) % 60,
     confidence,
