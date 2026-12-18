@@ -15,6 +15,7 @@ interface Ray {
   score: number;
   reach: number;
   width: number;
+  continuity: number;
   radialStrength: number[];
 }
 
@@ -32,9 +33,11 @@ function angularDistance(a: number, b: number): number {
 
 function estimate(data: AnalyzeRequest): DialEstimate {
   const { pixels, width, centerX, centerY, radius } = data;
-  const step = Math.max(2, radius * 0.024);
+  const step = Math.max(2, radius * 0.02);
   const radii: number[] = [];
-  for (let r = radius * 0.16; r <= radius * 0.72; r += step) radii.push(r);
+  // Hour indices sit close to the dial edge. Restrict the scan to the hand roots
+  // and middle of the dial so a bright 12 marker cannot masquerade as a hand.
+  for (let r = radius * 0.12; r <= radius * 0.64; r += step) radii.push(r);
   const radialStrength = Array.from({ length: 360 }, () => [] as number[]);
   const scores = new Array<number>(360).fill(0);
 
@@ -44,12 +47,16 @@ function estimate(data: AnalyzeRequest): DialEstimate {
       const x = centerX + Math.sin(angle) * r;
       const y = centerY - Math.cos(angle) * r;
       const center = luminance(pixels, width, x, y);
-      const before = luminance(pixels, width, centerX + Math.sin(angle - 0.07) * r, centerY - Math.cos(angle - 0.07) * r);
-      const after = luminance(pixels, width, centerX + Math.sin(angle + 0.07) * r, centerY - Math.cos(angle + 0.07) * r);
-      const background = (before + after) / 2;
-      const contrast = Math.max(0, center - background - 8);
+      const neighbors = [
+        luminance(pixels, width, centerX + Math.sin(angle - 0.055) * r, centerY - Math.cos(angle - 0.055) * r),
+        luminance(pixels, width, centerX + Math.sin(angle + 0.055) * r, centerY - Math.cos(angle + 0.055) * r),
+        luminance(pixels, width, centerX + Math.sin(angle - 0.14) * r, centerY - Math.cos(angle - 0.14) * r),
+        luminance(pixels, width, centerX + Math.sin(angle + 0.14) * r, centerY - Math.cos(angle + 0.14) * r),
+      ].sort((a, b) => a - b);
+      const background = (neighbors[1] + neighbors[2]) / 2;
+      const contrast = Math.max(0, Math.abs(center - background) - 10);
       radialStrength[degree].push(contrast);
-      scores[degree] += contrast * (0.7 + r / radius);
+      scores[degree] += contrast * (1.25 - r / radius);
     }
   }
 
@@ -61,8 +68,15 @@ function estimate(data: AnalyzeRequest): DialEstimate {
     const strengths = radialStrength[degree];
     const active = strengths.map((value) => value > 20);
     const activeIndexes = active.flatMap((isActive, index) => isActive ? [index] : []);
-    if (activeIndexes.length < 5) continue;
+    let longestRun = 0;
+    let currentRun = 0;
+    for (const isActive of active) {
+      currentRun = isActive ? currentRun + 1 : 0;
+      longestRun = Math.max(longestRun, currentRun);
+    }
+    if (activeIndexes.length < 6 || longestRun < 5) continue;
     const reach = radii[activeIndexes[activeIndexes.length - 1]] / radius;
+    const continuity = longestRun / radii.length;
     let widthDegrees = 1;
     const threshold = scores[degree] * 0.58;
     for (let delta = 1; delta < 12; delta += 1) {
@@ -73,10 +87,10 @@ function estimate(data: AnalyzeRequest): DialEstimate {
       if (scores[(degree - delta + 360) % 360] >= threshold) widthDegrees += 1;
       else break;
     }
-    rays.push({ angle: degree, score: scores[degree], reach, width: widthDegrees, radialStrength: strengths });
+    rays.push({ angle: degree, score: scores[degree], reach, width: widthDegrees, continuity, radialStrength: strengths });
   }
 
-  rays.sort((a, b) => b.score - a.score);
+  rays.sort((a, b) => b.score * b.continuity - a.score * a.continuity);
   const candidates: Ray[] = [];
   for (const ray of rays) {
     if (candidates.every((candidate) => angularDistance(candidate.angle, ray.angle) > 5)) candidates.push(ray);
@@ -85,18 +99,18 @@ function estimate(data: AnalyzeRequest): DialEstimate {
   if (candidates.length < 2) return { hour: 12, minute: 0, second: 0, confidence: 0.12, angles: { hour: 0, minute: 0, second: 0 } };
 
   const seconds = candidates
-    .filter((ray) => ray.reach > 0.52 && ray.width <= 5)
-    .sort((a, b) => b.reach / Math.max(1, b.width) - a.reach / Math.max(1, a.width))[0];
+    .filter((ray) => ray.reach > 0.4 && ray.width <= 4.5 && ray.continuity > 0.28)
+    .sort((a, b) => (b.reach * b.continuity) / Math.max(1, b.width) - (a.reach * a.continuity) / Math.max(1, a.width))[0];
   const minute = candidates
-    .filter((ray) => ray !== seconds && ray.reach > 0.54)
-    .sort((a, b) => b.reach * b.width - a.reach * a.width)[0];
+    .filter((ray) => ray !== seconds && ray.reach > 0.42 && ray.width >= 2 && ray.width <= 10 && ray.continuity > 0.28)
+    .sort((a, b) => b.score * b.continuity - a.score * a.continuity)[0];
   const hour = candidates
-    .filter((ray) => ray !== seconds && ray !== minute && ray.reach > 0.26)
-    .sort((a, b) => a.reach - b.reach)[0];
+    .filter((ray) => ray !== seconds && ray !== minute && ray.reach > 0.22 && ray.continuity > 0.25)
+    .sort((a, b) => Math.abs(a.reach - 0.39) - Math.abs(b.reach - 0.39))[0];
 
   const usable = [hour, minute, seconds].filter((ray): ray is Ray => Boolean(ray));
-  const strengthRatio = usable.length ? Math.min(...usable.map((ray) => ray.score)) / Math.max(1, scores.reduce((sum, value) => sum + value, 0) / scores.length) : 1;
-  const confidence = Math.max(0.08, Math.min(0.58, usable.length * 0.12 + Math.min(0.1, strengthRatio / 12)));
+  const averageContinuity = usable.length ? usable.reduce((sum, ray) => sum + ray.continuity, 0) / usable.length : 0;
+  const confidence = Math.max(0.08, Math.min(0.78, usable.length * 0.15 + averageContinuity * 0.3));
   const hourAngle = hour?.angle ?? candidates[0].angle;
   const minuteAngle = minute?.angle ?? candidates[1].angle;
   const secondAngle = seconds?.angle ?? candidates[2]?.angle ?? candidates[1].angle;
