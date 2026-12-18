@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.vite/
+.DS_Store
+
+# Watch photos are private test data. Do not publish them without explicit approval.
+tests/fixtures/*
+!tests/fixtures/README.md

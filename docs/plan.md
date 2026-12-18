@@ -1,0 +1,124 @@
+# Plan aplikacji dryf
+
+Decyzje użytkownika (2026-12-17 i późniejsze doprecyzowanie): **aplikacja webowa (PWA) na iPhone'a**, nie natywna
+(komputer to Linux, bez Xcode) i nie artefakt Claude (ramka artefaktu blokuje `getUserMedia`, czyli podgląd z aparatu
+na żywo). Pierwsza wersja obsługuje zegarki **Seiko**. Publiczne repozytorium jest akceptowalne. Dane nie będą
+łączone z atomwinderem. Zdjęcia użytkownika nie trafiają do publicznych fixtures bez osobnej zgody.
+
+## Cel
+
+Jak WatchTracker/Toolwatch, ale bez stukania w ekran w chwili, gdy sekundnik mija 12: **robisz zdjęcie zegarka,
+aplikacja sama odczytuje, którą godzinę on pokazuje**, porównuje z dokładnym czasem telefonu i zapisuje odchyłkę.
+Z kolejnych zdjęć liczy chód (s/dobę), jego zmienność i resztę statystyk.
+
+Przepływ: uruchamiasz → od razu podgląd z aparatu → zdjęcie → po ~1 s wynik („+3,4 s”) z narysowanymi
+wskazówkami → zapis → wykres.
+
+## Kryteria akceptacji v1
+
+- [ ] Ikona na ekranie głównym iPhone'a; po uruchomieniu od razu podgląd z aparatu (bez dodatkowego tapnięcia,
+      poza jednorazową zgodą na aparat).
+- [ ] Odczyt automatyczny: na zbiorze testowym (`tests/fixtures`) mediana błędu ≤ 0,3 s, ≥ 90 % zdjęć bez poprawek.
+- [ ] Gdy odczyt jest niepewny: wynik oznaczony, a poprawka ręczna (przeciągnięcie sekundnika / ±minuta) zajmuje < 5 s.
+- [ ] Wykres odchyłki w czasie z prostą trendu; chód w s/dobę, odchylenie standardowe chodu dobowego, liczba pomiarów.
+- [ ] „Ustawiłem zegarek” zaczyna nową serię (skok odchyłki nie psuje chodu).
+- [ ] Kilka zegarków (nazwa, typ: automat/kwarc, bph opcjonalnie).
+- [ ] Dane zostają na telefonie; eksport i import JSON (kopia zapasowa).
+- [ ] Działa offline (service worker).
+
+Poza zakresem v1: synchronizacja między urządzeniami, konto, chmura, odczyt z timegraphera/dźwięku, chronografy
+i komplikacje (data i małe tarcze mają tylko nie przeszkadzać).
+
+## Platforma i hosting
+
+- **PWA, statyczna**, cały odczyt na telefonie (JS + Canvas w Web Workerze). Bez serwera i bez klucza API.
+- Hosting: **GitHub Pages** z repo `MacBerger/dryf` (HTTPS jest wymagany do aparatu). Publiczne repo jest
+  zaakceptowane; kod jest publiczny, dane nie (żyją tylko w przeglądarce telefonu).
+- Narzędzia: Vite + TypeScript, bez frameworka UI. Wykresy: uPlot (mały, szybki). Testy: Vitest w Node.
+- Przechowywanie: IndexedDB. W PWA z ekranu głównego iOS nie czyści danych tak jak w zwykłym Safari, ale i tak
+  `navigator.storage.persist()` + eksport JSON jako kopia. Rozważyć później opcjonalną kopię na macboxa.
+
+## Czas odniesienia
+
+- Chwila zdjęcia = klatka z `getUserMedia` złapana w `requestVideoFrameCallback` (ma `captureTime` /
+  `expectedDisplayTime`); zapisujemy `performance.timeOrigin + captureTime`. Bez EXIF, bez okna „Użyj zdjęcia”.
+- Zegar iPhone'a synchronizuje się z serwerami Apple; błąd rzędu dziesiątek–setek ms. Do mierzenia s/dobę wystarczy.
+  **Do sprawdzenia w spike'u:** porównanie z time.is / NTP i opóźnienie klatki względem `Date.now()`.
+- Opcja v2: własny pomiar przesunięcia zegara telefonu względem serwera HTTP (nagłówek `Date` ma rozdzielczość 1 s —
+  słabe; lepiej któreś API czasu z ms, jeśli działa CORS).
+
+## Odczyt tarczy (sedno projektu)
+
+Zasada z atomwindera: **algorytm najpierw na PC na nagranych zdjęciach**, zdjęcia = testy regresji. Ten sam kod TS
+działa w Node (Vitest, dekodowanie przez `sharp`) i w przeglądarce (Worker).
+
+1. **Kadr z prowadnicą.** W podglądzie okrąg i znacznik „12” u góry; użytkownik wpasowuje tarczę w okrąg (±15 %,
+   ±15°). Dzięki temu znamy z grubsza środek, promień i obrót — reszta to dopracowanie, nie szukanie od zera.
+2. **Dopasowanie tarczy.** Krawędzie (Sobel) → dopasowanie elipsy do krawędzi lunety/tarczy w pobliżu prowadnicy.
+   Elipsa daje dokładny środek i korektę pochylenia telefonu (rozciągnięcie do koła). Za duża elipsa = komunikat
+   „trzymaj telefon prosto nad zegarkiem”.
+3. **Rozwinięcie biegunowe.** Obraz tarczy → prostokąt (kąt 0,25° × promień). Tło każdego pierścienia = mediana po kątach;
+   miarą jest odchylenie od tła (jasność i nasycenie, bo sekundniki bywają kolorowe).
+4. **Obrót tarczy.** Indeksy godzinowe na zewnętrznym pierścieniu dają wzór co 30° → obrót mod 30° z autokorelacji;
+   prowadnica (±15°) rozstrzyga resztę. Wynik: dokładny kierunek „12”.
+5. **Wskazówki.** Profil kątowy w paśmie 0,25–0,75 R (poza indeksami, poza małymi tarczami) → szczyty. Dla każdego
+   szczytu: szerokość, zasięg promieniowy (do jakiego R sięga), ogon po przeciwnej stronie środka.
+   - sekundnik: najwęższy, najdłuższy, zwykle z przeciwwagą (ogonem);
+   - minutowa: długa i szersza; godzinowa: najkrótsza.
+   - Nakładanie się wskazówek (np. sekundnik na minutowej): rozstrzyga ciągłość szerokości po promieniu i ogon;
+     przy remisie wynik „niepewny”.
+6. **Kąt sekundnika z dokładnością < 1°.** Dopasowanie prostej (ważone) do środka linii sekundnika w pasie promieni,
+   nie tylko maksimum histogramu. 1° = 1/6 s.
+7. **Złożenie czasu.** Sekundy z sekundnika (dokładne), minuta z minutowej uzgodniona z sekundami
+   (minutowa przesuwa się płynnie: `m ≈ θm/6 − s/60`), godzina z godzinowej. Odchyłka = czas zegarka − czas telefonu,
+   zawinięta do ±6 h. Rozsądny zakres (|odchyłka| < 1 h) i ciągłość z poprzednimi pomiarami jako dodatkowy test.
+8. **Pewność.** Wynik = wartość + pewność (kontrast szczytu sekundnika, rozjazd minutowej z sekundami, jakość elipsy).
+   Niska pewność → ekran poprawki ręcznej z narysowanymi wskazówkami.
+
+Pułapki do pamiętania:
+- Automat 28 800 bph = 8 tików/s (krok 0,125 s), 21 600 bph = 6 tików/s; kwarc skacze co 1 s (błąd ±0,5 s, chyba że
+  wpisze się fazę). Odczyt „w trakcie skoku” nie ma znaczenia przy płynnym sekundniku.
+- Odblaski szkła, ciemne tarcze z ciemnymi wskazówkami, lume, tarcze szkieletowe, sekundnik na małej tarczy (v2).
+- Paralaksa sekundnika nad tarczą przy pochylonym telefonie — kolejny powód, by trzymać telefon prosto.
+
+## Statystyki
+
+- Seria = pomiary między ustawieniami zegarka. Chód = nachylenie regresji liniowej odchyłki od czasu (s/dobę).
+- Chód odcinkowy między kolejnymi pomiarami (s/d), jego średnia i odchylenie standardowe = zmienność.
+- Reszty od prostej, najlepszy/najgorszy dzień, prognoza „za 7 dni będzie +12 s”.
+- Ostrzeżenie, gdy dwa pomiary są bliżej niż ~6 h (chód z nich jest głównie szumem odczytu).
+- v2: etykiety warunków (na ręce / noc tarczą do góry / koronką w dół / w atomwinderze) i chód osobno dla każdej —
+  przydatne do strojenia atomwindera.
+
+## Ekrany
+
+1. **Aparat** (start): pełny ekran, prowadnica, migawka; na górze wybrany zegarek i ostatnia odchyłka.
+2. **Wynik**: duża odchyłka, wycinek zdjęcia z narysowanymi wskazówkami, „Popraw” / „Usuń” (zapis od razu, bez
+   „Zapisz”). Miniaturka tarczy (~200 px JPEG) zostaje przy pomiarze do późniejszego sprawdzenia.
+3. **Wykres**: odchyłka w czasie + trend, kafle chód / zmienność / liczba pomiarów, lista pomiarów, „Ustawiłem zegarek”.
+4. **Zegarki**: lista, dodaj/zmień, eksport/import.
+
+## Etapy
+
+0. **Spike (1 wieczór).** Pusta PWA na GitHub Pages: aparat w trybie z ekranu głównego, czy iOS pamięta zgodę,
+   `requestVideoFrameCallback` i jakość klatki (rozdzielczość, autofokus z bliska). Przy okazji zebrać
+   **30–50 zdjęć** swoich zegarków z czasem telefonu → `tests/fixtures` (+ ręcznie wpisany prawdziwy odczyt).
+1. **Algorytm na PC**: kroki 2–8 w `src/dial/`, testy na fixtures, raport błędów (`npm run eval`).
+2. **MVP aplikacji**: aparat → odczyt w Workerze → wynik → zapis w IndexedDB → wykres.
+3. **Statystyki i serie**, kilka zegarków, eksport/import, offline.
+4. **Dopieszczanie**: automatyczna migawka, gdy tarcza stabilna i w prowadnicy; etykiety warunków; poprawka ręczna;
+   ewentualna kopia na macboxa.
+
+## Stan wdrożenia
+
+- Publiczne repozytorium: `https://github.com/MacBerger/dryf`.
+- Pierwsze MVP obejmuje aparat, wstępny lokalny odczyt wskazówek z obowiązkową korektą, zapis IndexedDB, historię,
+  statystyki, kilka zegarków, kopię JSON i tryb offline.
+- Kryterium automatycznego odczytu (mediana błędu ≤ 0,3 s i ≥ 90% zdjęć bez korekty) nie jest potwierdzone.
+  Do kalibracji potrzeba zdjęć testowych z referencyjnym czasem telefonu i ręcznie potwierdzonym odczytem tarczy.
+- Aparat, trwałość danych i instalację PWA trzeba sprawdzić w Safari na iPhonie; nie uznajemy ich za potwierdzone
+  przed testem na urządzeniu.
+
+## Otwarte pytania
+
+- Które konkretne modele Seiko trafią do zbioru testowego (automaty, kwarce, sekundnik centralny lub mały)? To zdecyduje o fixtures i zakresie strojenia odczytu.
