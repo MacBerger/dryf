@@ -105,17 +105,18 @@ function resultTemplate(): string {
   const capture = pendingCapture;
   if (!capture) return cameraTemplate();
   const { estimate } = capture;
-  const time = `${String(estimate.hour).padStart(2, '0')}:${String(estimate.minute).padStart(2, '0')}:${String(estimate.second).padStart(2, '0')}`;
-  const offset = offsetForTime(time, capture.capturedAt);
-  const certainty = estimate.confidence >= 0.45 ? 'Sprawdź odczyt' : 'Odczyt niepewny';
-  const handLines = [
+  const trusted = estimate.confidence >= 0.65;
+  const time = trusted ? `${String(estimate.hour).padStart(2, '0')}:${String(estimate.minute).padStart(2, '0')}:${String(estimate.second).padStart(2, '0')}` : '';
+  const offset = time ? offsetForTime(time, capture.capturedAt) : null;
+  const certainty = trusted ? 'Sprawdź odczyt' : 'Odczyt niepewny';
+  const handLines = trusted ? [
     ['hour', estimate.angles.hour, 23], ['minute', estimate.angles.minute, 31], ['second', estimate.angles.second, 35],
   ].map(([name, angle, reach]) => {
     const radians = (Number(angle) * Math.PI) / 180;
     const x = 50 + Math.sin(radians) * Number(reach);
     const y = 50 - Math.cos(radians) * Number(reach);
     return `<line class="overlay-${name}" x1="50" y1="50" x2="${x.toFixed(2)}" y2="${y.toFixed(2)}" />`;
-  }).join('');
+  }).join('') : '';
   return `
     <section class="screen result-screen">
       <button class="back-link" id="back-to-camera" type="button">← Aparat</button>
@@ -127,8 +128,9 @@ function resultTemplate(): string {
       <p class="result-caption">${capture.source === 'camera' ? 'Zdjęcie z aparatu' : 'Zdjęcie z biblioteki · czas odniesienia to chwila wyboru'}</p>
       <div class="result-value">
         <span class="eyebrow">ODCHYŁKA</span>
-        <strong class="${offset < 0 ? 'is-negative' : ''}">${formatOffset(offset)}</strong>
-        <small>względem czasu telefonu</small>
+        <strong class="${offset === null ? 'is-pending' : offset < 0 ? 'is-negative' : ''}">${offset === null ? '—' : formatOffset(offset)}</strong>
+        <small>${offset === null ? 'wpisz czas wskazywany przez zegarek' : 'względem czasu telefonu'}</small>
+        <p id="offset-warning" class="offset-warning" hidden></p>
       </div>
       <div class="manual-card">
         <div class="manual-label"><span>Odczytany czas</span><span class="experimental-label">eksperymentalny</span></div>
@@ -138,9 +140,9 @@ function resultTemplate(): string {
           <button class="stepper" data-step="60" type="button" aria-label="Dodaj minutę">+</button>
         </div>
         <div class="manual-nudges"><button data-step="-1" type="button">−1 s</button><button data-step="1" type="button">+1 s</button></div>
-        <p class="manual-hint">Rozpoznawanie tarczy jest wstępne. Popraw czas, jeśli wskazówki nie są dobrze odczytane.</p>
+        <p class="manual-hint">${trusted ? 'Rozpoznawanie tarczy jest wstępne. Popraw czas, jeśli wskazówki nie są dobrze odczytane.' : 'Nie potrafię pewnie rozpoznać wskazówek na tym zdjęciu. Wpisz czas ręcznie, aby obliczyć odchyłkę.'}</p>
       </div>
-      <button class="primary-button full-button" id="save-measurement" type="button">Zapisz pomiar <span>→</span></button>
+      <button class="primary-button full-button" id="save-measurement" type="button" ${offset === null ? 'disabled' : ''}>Zapisz pomiar <span>→</span></button>
       <button class="secondary-button full-button" id="discard-capture" type="button">Usuń zdjęcie</button>
     </section>`;
 }
@@ -441,11 +443,28 @@ function attachResultEvents(): void {
 function updateResultOffset(): void {
   const timeInput = document.querySelector<HTMLInputElement>('#watch-time');
   const value = document.querySelector<HTMLElement>('.result-value strong');
+  const subtitle = document.querySelector<HTMLElement>('.result-value small');
+  const warning = document.querySelector<HTMLElement>('#offset-warning');
+  const saveButton = document.querySelector<HTMLButtonElement>('#save-measurement');
   const capture = pendingCapture;
-  if (!timeInput || !value || !capture) return;
+  if (!timeInput || !value || !capture || !subtitle || !warning || !saveButton) return;
+  if (!timeInput.value) {
+    value.textContent = '—';
+    value.classList.remove('is-negative');
+    value.classList.add('is-pending');
+    subtitle.textContent = 'wpisz czas wskazywany przez zegarek';
+    warning.hidden = true;
+    saveButton.disabled = true;
+    return;
+  }
   const offset = offsetForTime(timeInput.value, capture.capturedAt);
   value.textContent = formatOffset(offset);
   value.classList.toggle('is-negative', offset < 0);
+  value.classList.remove('is-pending');
+  subtitle.textContent = 'względem czasu telefonu';
+  warning.textContent = Math.abs(offset) > 3600 ? 'Odchyłka przekracza 1 godzinę — sprawdź wpisany czas i odczyt wskazówek.' : '';
+  warning.hidden = Math.abs(offset) <= 3600;
+  saveButton.disabled = false;
 }
 
 async function saveCurrentMeasurement(): Promise<void> {
