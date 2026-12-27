@@ -34,14 +34,15 @@ i komplikacje (data i małe tarcze mają tylko nie przeszkadzać).
 - **PWA, statyczna**, cały odczyt na telefonie (JS + Canvas w Web Workerze). Bez serwera i bez klucza API.
 - Hosting: **GitHub Pages** z repo `MacBerger/dryf` (HTTPS jest wymagany do aparatu). Publiczne repo jest
   zaakceptowane; kod jest publiczny, dane nie (żyją tylko w przeglądarce telefonu).
-- Narzędzia: Vite + TypeScript, bez frameworka UI. Wykresy: uPlot (mały, szybki). Testy: Vitest w Node.
+- Narzędzia: Vite + TypeScript, bez frameworka UI. Wykresy: uPlot (mały, szybki). Testy odczytu: `npm run eval` w Node.
 - Przechowywanie: IndexedDB. W PWA z ekranu głównego iOS nie czyści danych tak jak w zwykłym Safari, ale i tak
   `navigator.storage.persist()` + eksport JSON jako kopia. Rozważyć później opcjonalną kopię na macboxa.
 
 ## Czas odniesienia
 
 - Chwila zdjęcia = klatka z `getUserMedia` złapana w `requestVideoFrameCallback` (ma `captureTime` /
-  `expectedDisplayTime`); zapisujemy `performance.timeOrigin + captureTime`. Bez EXIF, bez okna „Użyj zdjęcia”.
+  `expectedDisplayTime`); zapisujemy `Date.now()` pomniejszone o wiek klatki (`performance.now() - captureTime`), bo
+  `performance.timeOrigin` może rozjechać się z zegarem po uśpieniu telefonu. Bez EXIF, bez okna „Użyj zdjęcia”.
 - Zegar iPhone'a synchronizuje się z serwerami Apple; błąd rzędu dziesiątek–setek ms. Do mierzenia s/dobę wystarczy.
   **Do sprawdzenia w spike'u:** porównanie z time.is / NTP i opóźnienie klatki względem `Date.now()`.
 - Opcja v2: własny pomiar przesunięcia zegara telefonu względem serwera HTTP (nagłówek `Date` ma rozdzielczość 1 s —
@@ -50,30 +51,23 @@ i komplikacje (data i małe tarcze mają tylko nie przeszkadzać).
 ## Odczyt tarczy (sedno projektu)
 
 Zasada z atomwindera: **algorytm najpierw na PC na nagranych zdjęciach**, zdjęcia = testy regresji. Ten sam kod TS
-działa w Node (Vitest, dekodowanie przez `sharp`) i w przeglądarce (Worker).
+(`src/dial/read.ts`) działa w Node (`npm run eval`, dekodowanie przez `sharp`) i w przeglądarce (Worker).
 
-1. **Kadr z prowadnicą.** W podglądzie okrąg i znacznik „12” u góry; użytkownik wpasowuje tarczę w okrąg (±15 %,
-   ±15°). Dzięki temu znamy z grubsza środek, promień i obrót — reszta to dopracowanie, nie szukanie od zera.
-2. **Dopasowanie tarczy.** Krawędzie (Sobel) → dopasowanie elipsy do krawędzi lunety/tarczy w pobliżu prowadnicy.
-   Elipsa daje dokładny środek i korektę pochylenia telefonu (rozciągnięcie do koła). Za duża elipsa = komunikat
-   „trzymaj telefon prosto nad zegarkiem”.
-3. **Rozwinięcie biegunowe.** Obraz tarczy → prostokąt (kąt 0,25° × promień). Tło każdego pierścienia = mediana po kątach;
-   miarą jest odchylenie od tła (jasność i nasycenie, bo sekundniki bywają kolorowe).
-4. **Obrót tarczy.** Indeksy godzinowe na zewnętrznym pierścieniu dają wzór co 30° → obrót mod 30° z autokorelacji;
-   prowadnica (±15°) rozstrzyga resztę. Wynik: dokładny kierunek „12”.
-5. **Wskazówki.** Profil kątowy w paśmie 0,25–0,75 R (poza indeksami, poza małymi tarczami) → szczyty. Dla każdego
-   szczytu: szerokość, zasięg promieniowy (do jakiego R sięga), ogon po przeciwnej stronie środka.
-   - sekundnik: najwęższy, najdłuższy, zwykle z przeciwwagą (ogonem);
-   - minutowa: długa i szersza; godzinowa: najkrótsza.
-   - Nakładanie się wskazówek (np. sekundnik na minutowej): rozstrzyga ciągłość szerokości po promieniu i ogon;
-     przy remisie wynik „niepewny”.
-6. **Kąt sekundnika z dokładnością < 1°.** Dopasowanie prostej (ważone) do środka linii sekundnika w pasie promieni,
-   nie tylko maksimum histogramu. 1° = 1/6 s.
-7. **Złożenie czasu.** Sekundy z sekundnika (dokładne), minuta z minutowej uzgodniona z sekundami
-   (minutowa przesuwa się płynnie: `m ≈ θm/6 − s/60`), godzina z godzinowej. Odchyłka = czas zegarka − czas telefonu,
-   zawinięta do ±6 h. Rozsądny zakres (|odchyłka| < 1 h) i ciągłość z poprzednimi pomiarami jako dodatkowy test.
-8. **Pewność.** Wynik = wartość + pewność (kontrast szczytu sekundnika, rozjazd minutowej z sekundami, jakość elipsy).
-   Niska pewność → ekran poprawki ręcznej z narysowanymi wskazówkami.
+1. **Kadr z prowadnicą.** Okrąg i „12” u góry. Użytkownik wpasowuje w okrąg **cały zegarek z bezelem**, nie samą tarczę,
+   więc prowadnica daje tylko przybliżony środek i obrót — nigdy skalę.
+2. **Środek z grubsza.** Krawędzie współśrodkowych pierścieni (bezel, brzeg tarczy) wskazują wspólny środek.
+3. **Płaszczyzna tarczy.** Wewnętrzne końce 12 indeksów godzinowych (jasne, w równej odległości, co 30°) → przekształcenie
+   afiniczne: środek, skala, obrót i pochylenie naraz. Bezel jest obrotowy i ma własne znaczniki co 30°, dlatego liczy się
+   pierścień najbardziej wewnętrzny. Dalej wszystko jest w jednostkach promienia tego pierścienia.
+4. **Godzinowa i minutowa.** Szukane wewnątrz pierścienia: jasny pas z ciemniejszą krawędzią po obu stronach. Luma jest
+   jednolita, a okienko daty i logo nie — to je odróżnia. Parę wybiera zgodność kątów (godzinowa = 1/12 minutowej)
+   z tolerancją kilku stopni, bo godzinowa bywa krzywo osadzona.
+5. **Sekundnik.** Cienka linia przez pierścień indeksów plus szeroka przeciwwaga po drugiej stronie. Miejsca zasłonięte przez
+   inne wskazówki i krawędzie indeksów nie są dowodem ani za, ani przeciw. Kąt z dopasowania, nie z maksimum.
+6. **Złożenie czasu.** Sekundy z sekundnika, minuta z minutowej uzgodniona z sekundami, godzina z godzinowej.
+   **Czas telefonu nie bierze udziału w odczycie**: zegarek mógł stanąć (2026-12-27 pokazywał 10:38 o 12:25).
+7. **Pewność.** Iloczyn: liczba trafionych indeksów, wyraźność wskazówek, ich zgodność, przewaga sekundnika nad następnym
+   kandydatem, jednoznaczność minuty. ≥ 0,65 — odczyt; 0,3–0,65 — odczyt z ostrzeżeniem; niżej — puste pole.
 
 Pułapki do pamiętania:
 - Automat 28 800 bph = 8 tików/s (krok 0,125 s), 21 600 bph = 6 tików/s; kwarc skacze co 1 s (błąd ±0,5 s, chyba że
@@ -112,10 +106,14 @@ Pułapki do pamiętania:
 ## Stan wdrożenia
 
 - Publiczne repozytorium: `https://github.com/MacBerger/dryf`.
-- Pierwsze MVP obejmuje aparat, wstępny lokalny odczyt wskazówek z obowiązkową korektą, zapis IndexedDB, historię,
+- Pierwsze MVP obejmuje aparat, lokalny odczyt wskazówek z możliwością korekty, zapis IndexedDB, historię,
   statystyki, kilka zegarków, kopię JSON i tryb offline.
-- Kryterium automatycznego odczytu (mediana błędu ≤ 0,3 s i ≥ 90% zdjęć bez korekty) nie jest potwierdzone.
-  Do kalibracji potrzeba zdjęć testowych z referencyjnym czasem telefonu i ręcznie potwierdzonym odczytem tarczy.
+- Odczyt (2026-12-27): na zdjęciach SNZH53 i tarczach złożonych z nich pod dowolną godzinę ok. 93 % kadrów z błędem
+  ≤ 2 s, prawie wszystkie odczyty „pewne” są poprawne (`npm run eval`). Nie jest potwierdzone kryterium ≤ 0,3 s —
+  wzorce są odczytane ze zdjęć z dokładnością ok. 1 s, a odczyt zaokrągla do pełnej sekundy.
+- Znane słabe miejsca: telefon pochylony o ok. 30°, sekundnik dokładnie na minutowej, wskazówki ułożone jedna na drugiej.
+- iPhone (2026-12-27): pole `<input type="time">` pokazuje tylko godzinę i minutę, dlatego pełny czas zegarka i telefonu
+  jest wypisany pod odchyłką.
 - Aparat, trwałość danych i instalację PWA trzeba sprawdzić w Safari na iPhonie; nie uznajemy ich za potwierdzone
   przed testem na urządzeniu.
 

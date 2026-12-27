@@ -27,7 +27,12 @@ export interface DialEstimate {
   minute: number;
   second: number;
   confidence: number;
+  /** Hand directions in the photo, clockwise from up. */
   angles: { hour: number; minute: number; second: number };
+  /** Hub position as a fraction of the photo. */
+  centre: { x: number; y: number };
+  /** Radius of the hour-marker ring as a fraction of the photo width. */
+  ring: number;
 }
 
 export interface RateStats {

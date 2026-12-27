@@ -106,16 +106,20 @@ function resultTemplate(): string {
   if (!capture) return cameraTemplate();
   const { estimate } = capture;
   const trusted = estimate.confidence >= 0.65;
-  const time = trusted ? `${String(estimate.hour).padStart(2, '0')}:${String(estimate.minute).padStart(2, '0')}:${String(estimate.second).padStart(2, '0')}` : '';
+  // A doubtful reading is still shown with its hands drawn: checking it is quicker than typing the time.
+  const readable = estimate.confidence >= 0.3;
+  const time = readable ? `${String(estimate.hour).padStart(2, '0')}:${String(estimate.minute).padStart(2, '0')}:${String(estimate.second).padStart(2, '0')}` : '';
   const offset = time ? offsetForTime(time, capture.capturedAt) : null;
   const certainty = trusted ? 'Sprawdź odczyt' : 'Odczyt niepewny';
-  const handLines = trusted ? [
-    ['hour', estimate.angles.hour, 23], ['minute', estimate.angles.minute, 31], ['second', estimate.angles.second, 35],
+  const hubX = estimate.centre.x * 100;
+  const hubY = estimate.centre.y * 125;
+  const handLines = readable ? [
+    ['hour', estimate.angles.hour, 0.95], ['minute', estimate.angles.minute, 1.4], ['second', estimate.angles.second, 1.45],
   ].map(([name, angle, reach]) => {
     const radians = (Number(angle) * Math.PI) / 180;
-    const x = 50 + Math.sin(radians) * Number(reach);
-    const y = 50 - Math.cos(radians) * Number(reach);
-    return `<line class="overlay-${name}" x1="50" y1="50" x2="${x.toFixed(2)}" y2="${y.toFixed(2)}" />`;
+    const x = hubX + Math.sin(radians) * Number(reach) * estimate.ring * 100;
+    const y = hubY - Math.cos(radians) * Number(reach) * estimate.ring * 100;
+    return `<line class="overlay-${name}" x1="${hubX.toFixed(2)}" y1="${hubY.toFixed(2)}" x2="${x.toFixed(2)}" y2="${y.toFixed(2)}" />`;
   }).join('') : '';
   return `
     <section class="screen result-screen">
@@ -123,13 +127,13 @@ function resultTemplate(): string {
       <div class="result-topline"><span class="eyebrow">ODCZYT TARCZY</span><span class="confidence-pill"><i></i>${certainty}</span></div>
       <div class="result-photo">
         <img src="${capture.thumbnail}" alt="Zdjęcie tarczy zegarka" />
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${handLines}</svg>
+        <svg viewBox="0 0 100 125" aria-hidden="true">${handLines}</svg>
       </div>
       <p class="result-caption">${capture.source === 'camera' ? 'Zdjęcie z aparatu' : 'Zdjęcie z biblioteki · czas odniesienia to chwila wyboru'}</p>
       <div class="result-value">
         <span class="eyebrow">ODCHYŁKA</span>
         <strong class="${offset === null ? 'is-pending' : offset < 0 ? 'is-negative' : ''}">${offset === null ? '—' : formatOffset(offset)}</strong>
-        <small>${offset === null ? 'wpisz czas wskazywany przez zegarek' : 'względem czasu telefonu'}</small>
+        <small>${offset === null ? 'wpisz czas wskazywany przez zegarek' : comparedTimes(time, capture.capturedAt)}</small>
         <p id="offset-warning" class="offset-warning" hidden></p>
       </div>
       <div class="manual-card">
@@ -140,7 +144,7 @@ function resultTemplate(): string {
           <button class="stepper" data-step="60" type="button" aria-label="Dodaj minutę">+</button>
         </div>
         <div class="manual-nudges"><button data-step="-1" type="button">−1 s</button><button data-step="1" type="button">+1 s</button></div>
-        <p class="manual-hint">${trusted ? 'Rozpoznawanie tarczy jest wstępne. Popraw czas, jeśli wskazówki nie są dobrze odczytane.' : 'Nie potrafię pewnie rozpoznać wskazówek na tym zdjęciu. Wpisz czas ręcznie, aby obliczyć odchyłkę.'}</p>
+        <p class="manual-hint">${trusted ? 'Rozpoznawanie tarczy jest wstępne. Popraw czas, jeśli wskazówki nie są dobrze odczytane.' : readable ? 'Odczyt jest niepewny — porównaj narysowane linie ze wskazówkami i popraw czas, jeśli się nie zgadzają.' : 'Nie potrafię pewnie rozpoznać wskazówek na tym zdjęciu. Wpisz czas ręcznie, aby obliczyć odchyłkę.'}</p>
       </div>
       <button class="primary-button full-button" id="save-measurement" type="button" ${offset === null ? 'disabled' : ''}>Zapisz pomiar <span>→</span></button>
       <button class="secondary-button full-button" id="discard-capture" type="button">Usuń zdjęcie</button>
@@ -320,9 +324,6 @@ function readDial(canvas: HTMLCanvasElement): Promise<DialEstimate> {
       pixels: image.data,
       width: canvas.width,
       height: canvas.height,
-      centerX: canvas.width / 2,
-      centerY: canvas.height / 2,
-      radius: Math.min(canvas.width, canvas.height) * 0.39,
     }, [image.data.buffer]);
   });
   return task;
@@ -365,7 +366,9 @@ async function captureLiveFrame(): Promise<void> {
   if (frameVideo.requestVideoFrameCallback) {
     await new Promise<void>((resolve) => {
       frameVideo.requestVideoFrameCallback!((now, metadata) => {
-        capturedAt = typeof metadata.captureTime === 'number' ? performance.timeOrigin + metadata.captureTime : Date.now();
+        // Take the frame's age off the current time. performance.timeOrigin drifts from the clock when the phone sleeps.
+        const age = typeof metadata.captureTime === 'number' ? performance.now() - metadata.captureTime : 0;
+        capturedAt = Date.now() - (age > 0 && age < 1000 ? age : 0);
         drawAtFrame(now);
         resolve();
       });
@@ -411,6 +414,11 @@ function offsetForTime(time: string, capturedAt: number): number {
   const difference = timeAsSeconds(time) - referenceSeconds;
   const cycle = 12 * 60 * 60;
   return ((difference + cycle / 2) % cycle + cycle) % cycle - cycle / 2;
+}
+
+/** iOS hides the seconds in its time field, so both times are spelled out in full. */
+function comparedTimes(time: string, capturedAt: number): string {
+  return `zegarek ${shiftTime(time, 0)} · telefon ${new Date(capturedAt).toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
 }
 
 function shiftTime(value: string, seconds: number): string {
@@ -461,7 +469,7 @@ function updateResultOffset(): void {
   value.textContent = formatOffset(offset);
   value.classList.toggle('is-negative', offset < 0);
   value.classList.remove('is-pending');
-  subtitle.textContent = 'względem czasu telefonu';
+  subtitle.textContent = comparedTimes(timeInput.value, capture.capturedAt);
   warning.textContent = Math.abs(offset) > 3600 ? 'Odchyłka przekracza 1 godzinę — sprawdź wpisany czas i odczyt wskazówek.' : '';
   warning.hidden = Math.abs(offset) <= 3600;
   saveButton.disabled = false;
