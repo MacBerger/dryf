@@ -111,11 +111,14 @@ Pułapki do pamiętania:
 - Odczyt (2026-12-27): na zdjęciach SNZH53 i tarczach złożonych z nich pod dowolną godzinę ok. 93 % kadrów z błędem
   ≤ 2 s, prawie wszystkie odczyty „pewne” są poprawne (`npm run eval`). Nie jest potwierdzone kryterium ≤ 0,3 s —
   wzorce są odczytane ze zdjęć z dokładnością ok. 1 s, a odczyt zaokrągla do pełnej sekundy.
+- iPhone 16 Pro (2026-12-27): odczyt z aparatu na żywo potwierdzony. Trzy pomiary w ciągu 75 s dały +11,8 / +11,8 / +12,7 s,
+  także z sekundnikiem na godzinowej i na minutowej (ten ostatni oznaczony jako niepewny). Rozrzut mieści się
+  w zaokrągleniu odczytu do pełnej sekundy.
 - Znane słabe miejsca: telefon pochylony o ok. 30°, sekundnik dokładnie na minutowej, wskazówki ułożone jedna na drugiej.
 - iPhone (2026-12-27): pole `<input type="time">` pokazuje tylko godzinę i minutę, dlatego pełny czas zegarka i telefonu
   jest wypisany pod odchyłką.
-- Aparat, trwałość danych i instalację PWA trzeba sprawdzić w Safari na iPhonie; nie uznajemy ich za potwierdzone
-  przed testem na urządzeniu.
+- Trwałość danych i instalację PWA trzeba jeszcze sprawdzić na iPhonie; nie uznajemy ich za potwierdzone przed testem
+  na urządzeniu.
 
 ## Otwarte pytania
 
