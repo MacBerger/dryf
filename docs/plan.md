@@ -21,7 +21,7 @@ wskazówkami → zapis → wykres.
 - [ ] Odczyt automatyczny: na zbiorze testowym (`tests/fixtures`) mediana błędu ≤ 0,3 s, ≥ 90 % zdjęć bez poprawek.
 - [ ] Gdy odczyt jest niepewny: wynik oznaczony, a poprawka ręczna (przeciągnięcie sekundnika / ±minuta) zajmuje < 5 s.
 - [ ] Wykres odchyłki w czasie z prostą trendu; chód w s/dobę, odchylenie standardowe chodu dobowego, liczba pomiarów.
-- [ ] „Ustawiłem zegarek” zaczyna nową serię (skok odchyłki nie psuje chodu).
+- [ ] „Ustawiłem zegarek” zaczyna nową serię (skok odchyłki nie psuje chodu); poprzednie serie można przejrzeć.
 - [ ] Kilka zegarków (nazwa, typ: automat/kwarc, bph opcjonalnie).
 - [ ] Dane zostają na telefonie; eksport i import JSON (kopia zapasowa).
 - [ ] Działa offline (service worker).
@@ -78,6 +78,7 @@ Pułapki do pamiętania:
 ## Statystyki
 
 - Seria = pomiary między ustawieniami zegarka. Chód = nachylenie regresji liniowej odchyłki od czasu (s/dobę).
+  Każda seria ma osobny chód, zmienność i wykres; nie łączymy ich w jedną średnią (2026-12-29).
 - Chód odcinkowy między kolejnymi pomiarami (s/d), jego średnia i odchylenie standardowe = zmienność.
 - Reszty od prostej, najlepszy/najgorszy dzień, prognoza „za 7 dni będzie +12 s”.
 - Ostrzeżenie, gdy dwa pomiary są bliżej niż ~6 h (chód z nich jest głównie szumem odczytu).
@@ -90,6 +91,7 @@ Pułapki do pamiętania:
 2. **Wynik**: duża odchyłka, wycinek zdjęcia z narysowanymi wskazówkami, „Popraw” / „Usuń” (zapis od razu, bez
    „Zapisz”). Miniaturka tarczy (~200 px JPEG) zostaje przy pomiarze do późniejszego sprawdzenia.
 3. **Wykres**: odchyłka w czasie + trend, kafle chód / zmienność / liczba pomiarów, lista pomiarów, „Ustawiłem zegarek”.
+   Dotyczy bieżącej serii; niżej lista poprzednich (daty, liczba pomiarów, chód), każdą można otworzyć w tym samym widoku.
 4. **Zegarki**: lista, dodaj/zmień, eksport/import.
 
 ## Etapy

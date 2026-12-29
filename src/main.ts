@@ -13,6 +13,8 @@ let watches: Watch[] = [];
 let measurements: Measurement[] = [];
 let activeWatchId = localStorage.getItem('dryf-active-watch') ?? '';
 let activeTab: 'pomiar' | 'wykres' | 'zegarki' = 'pomiar';
+/** Earlier series opened from the history; undefined shows the current one. */
+let openedSeriesId: string | undefined;
 let cameraStream: MediaStream | undefined;
 let pendingCapture: { capturedAt: number; thumbnail: string; estimate: DialEstimate; source: 'camera' | 'gallery' } | undefined;
 let workerRequestId = 0;
@@ -33,9 +35,14 @@ function currentWatch(): Watch | undefined {
   return watches.find((watch) => watch.id === activeWatchId) ?? watches[0];
 }
 
-function selectedMeasurements(): Measurement[] {
-  const watch = currentWatch();
-  return watch ? measurements.filter((item) => item.watchId === watch.id && item.seriesId === watch.activeSeriesId) : [];
+/** Finished series of the watch, newest first. */
+function earlierSeries(watch: Watch): Array<{ id: string; items: Measurement[] }> {
+  const series = new Map<string, Measurement[]>();
+  for (const item of measurements) {
+    if (item.watchId !== watch.id || item.seriesId === watch.activeSeriesId) continue;
+    series.set(item.seriesId, [...(series.get(item.seriesId) ?? []), item]);
+  }
+  return [...series].map(([id, items]) => ({ id, items })).reverse();
 }
 
 function showToast(message: string): void {
@@ -59,6 +66,11 @@ function formatDate(timestamp: number, withTime = true): string {
   return new Intl.DateTimeFormat('pl-PL', withTime
     ? { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }
     : { day: 'numeric', month: 'long', year: 'numeric' }).format(timestamp);
+}
+
+function formatDateRange(items: Measurement[]): string {
+  return new Intl.DateTimeFormat('pl-PL', { day: 'numeric', month: 'short', year: 'numeric' })
+    .formatRange(items[0].capturedAt, items[items.length - 1].capturedAt);
 }
 
 function cameraTemplate(): string {
@@ -186,12 +198,15 @@ function chartSvg(stats: ReturnType<typeof calculateRate>): string {
 
 function chartTemplate(): string {
   const watch = currentWatch();
-  const data = selectedMeasurements();
+  const earlier = watch ? earlierSeries(watch) : [];
+  const opened = earlier.find((series) => series.id === openedSeriesId);
+  const data = opened?.items ?? measurements.filter((item) => item.watchId === watch?.id && item.seriesId === watch.activeSeriesId);
   const stats = calculateRate(data);
-  const recent = [...data].sort((a, b) => b.capturedAt - a.capturedAt).slice(0, 8);
+  const newestFirst = [...data].reverse();
   return `
     <section class="screen history-screen">
-      <div class="screen-heading compact-heading"><p class="eyebrow">DZIENNIK CHODU</p><h1>Rytm<br><em>${watch ? escapeHtml(watch.name) : 'Twojego Seiko'}</em></h1></div>
+      ${opened ? '<button class="back-link" id="close-series" type="button">← Bieżąca seria</button>' : ''}
+      <div class="screen-heading compact-heading"><p class="eyebrow">${opened ? `SERIA ${formatDateRange(opened.items)}` : 'DZIENNIK CHODU'}</p><h1>Rytm<br><em>${watch ? escapeHtml(watch.name) : 'Twojego Seiko'}</em></h1></div>
       <div class="stat-grid">
         <article class="stat-card rate-card"><span>ŚREDNI CHÓD</span><strong>${formatRate(stats.rate)}</strong><small>sekundy na dobę</small></article>
         <article class="stat-card"><span>ZMIENNOŚĆ</span><strong>${stats.standardDeviation === null ? '—' : `${stats.standardDeviation.toFixed(1).replace('.', ',')} s`}</strong><small>odchylenie dobowego chodu</small></article>
@@ -202,9 +217,11 @@ function chartTemplate(): string {
         ${data.length ? chartSvg(stats) : `<div class="empty-chart"><div class="empty-spark">＋</div><p>Zrób pierwszy pomiar,<br/>a historia pojawi się tutaj.</p></div>`}
         <div class="chart-axis"><span>${data.length ? formatDate(data[0].capturedAt, false) : '—'}</span><span>trend liniowy</span><span>${data.length ? formatDate(data[data.length - 1].capturedAt, false) : '—'}</span></div>
       </div>
-      <div class="section-head"><div><p class="eyebrow">OSTATNIE POMIARY</p><h2>Historia</h2></div><button id="reset-series" class="quiet-button" type="button">Ustawiłem zegarek</button></div>
-      ${recent.length ? `<ul class="measurement-list">${recent.map((item) => `<li><span class="measurement-date">${formatDate(item.capturedAt)}</span><span class="measurement-source">${item.source === 'camera' ? 'aparat' : 'biblioteka'} · ${item.confidence < 0.45 ? 'sprawdź odczyt' : 'wstępny'}</span><strong>${formatOffset(item.offsetSeconds)}</strong><button class="delete-measurement" data-delete="${item.id}" type="button" aria-label="Usuń pomiar">×</button></li>`).join('')}</ul>` : `<div class="empty-list">Tutaj zapiszą się Twoje pomiary.</div>`}
+      <div class="section-head"><div><p class="eyebrow">${opened ? 'POPRZEDNIA SERIA' : 'BIEŻĄCA SERIA'}</p><h2>Pomiary</h2></div>${opened ? '' : '<button id="reset-series" class="quiet-button" type="button">Ustawiłem zegarek</button>'}</div>
+      ${newestFirst.length ? `<ul class="measurement-list">${newestFirst.map((item) => `<li><span class="measurement-date">${formatDate(item.capturedAt)}</span><span class="measurement-source">${item.source === 'camera' ? 'aparat' : 'biblioteka'} · ${item.confidence < 0.45 ? 'sprawdź odczyt' : 'wstępny'}</span><strong>${formatOffset(item.offsetSeconds)}</strong><button class="delete-measurement" data-delete="${item.id}" type="button" aria-label="Usuń pomiar">×</button></li>`).join('')}</ul>` : `<div class="empty-list">Tutaj zapiszą się Twoje pomiary.</div>`}
       <p class="rate-note">Chód obliczamy z trendu odchyłki. Pomiary w odstępie krótszym niż 6 godzin są pomijane przy wyliczaniu zmienności.</p>
+      ${!opened && earlier.length ? `<div class="section-head"><div><p class="eyebrow">PRZED USTAWIENIEM ZEGARKA</p><h2>Poprzednie serie</h2></div></div>
+      <ul class="series-list">${earlier.map((series) => `<li><button data-open-series="${series.id}" type="button"><span>${formatDateRange(series.items)}<small>pomiary: ${series.items.length}</small></span><strong>${formatRate(calculateRate(series.items).rate)}</strong><i aria-hidden="true">›</i></button></li>`).join('')}</ul>` : ''}
     </section>`;
 }
 
@@ -238,6 +255,7 @@ function watchesTemplate(): string {
 
 function setTab(tab: 'pomiar' | 'wykres' | 'zegarki'): void {
   activeTab = tab;
+  if (tab !== 'wykres') openedSeriesId = undefined;
   if (tab !== 'pomiar') stopCamera();
   document.querySelectorAll<HTMLButtonElement>('.tab').forEach((button) => {
     const active = button.dataset.tab === tab;
@@ -563,6 +581,16 @@ function attachScreenEvents(): void {
     setTab('wykres');
     showToast('Nowa seria rozpoczęta.');
   });
+  document.querySelectorAll<HTMLButtonElement>('[data-open-series]').forEach((button) => button.addEventListener('click', () => {
+    openedSeriesId = button.dataset.openSeries;
+    setTab('wykres');
+    window.scrollTo(0, 0);
+  }));
+  document.querySelector('#close-series')?.addEventListener('click', () => {
+    openedSeriesId = undefined;
+    setTab('wykres');
+    window.scrollTo(0, 0);
+  });
   document.querySelectorAll<HTMLButtonElement>('[data-delete]').forEach((button) => button.addEventListener('click', async () => {
     const id = button.dataset.delete;
     if (!id) return;
@@ -612,6 +640,7 @@ async function importBackup(event: Event): Promise<void> {
 function initializeNavigation(): void {
   document.querySelectorAll<HTMLButtonElement>('.tab').forEach((button) => button.addEventListener('click', () => {
     const tab = button.dataset.tab;
+    openedSeriesId = undefined;
     if (tab === 'pomiar' || tab === 'wykres' || tab === 'zegarki') setTab(tab);
   }));
   document.querySelector('#watch-switch')?.addEventListener('click', () => setTab('zegarki'));

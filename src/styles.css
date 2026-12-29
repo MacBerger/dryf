@@ -149,6 +149,12 @@ h1 em, h2 em { color: #89928a; font-weight: 400; }
 .measurement-source { color: #9ba39d; font-size: 8px; grid-column: 1; margin-top: 3px; }
 .measurement-list strong { grid-column: 2; grid-row: 1 / span 2; font: 400 17px var(--serif); color: #506568; }
 .delete-measurement { position: absolute; right: -9px; top: 14px; border: 0; background: transparent; color: #a4aaa2; font-size: 18px; cursor: pointer; }
+.series-list { list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--line); }
+.series-list button { width: 100%; min-height: 56px; padding: 12px 0; border: 0; border-bottom: 1px solid var(--line); background: transparent; display: flex; align-items: center; gap: 12px; text-align: left; color: #384b50; font-size: 11px; cursor: pointer; }
+.series-list span { flex: 1; }
+.series-list small { display: block; margin-top: 3px; color: #9ba39d; font-size: 8px; }
+.series-list strong { font: 400 17px var(--serif); color: #506568; }
+.series-list i { color: #a4aaa2; font-size: 18px; font-style: normal; }
 .empty-list { padding: 19px; text-align: center; color: #8e9994; border: 1px dashed #d6d8d0; border-radius: 15px; font: 14px var(--serif); }
 .rate-note { color: #9ca39c; font-size: 9px; line-height: 1.5; margin: 13px 2px 0; }
 
